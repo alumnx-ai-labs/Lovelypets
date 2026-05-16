@@ -16,12 +16,17 @@ const pool = mysql.createPool({
   connectionLimit: 10,
   queueLimit: 0,
   timezone: "+00:00",
-  connectTimeout: 5000, // Fail-fast if DNS/network is offline
+  connectTimeout: 20000,
 });
 
 async function query(sql, params = []) {
   const [rows] = await pool.execute(sql, params);
   return rows;
+}
+
+async function testConnection() {
+  const conn = await pool.getConnection();
+  conn.release();
 }
 
 // ── Category mapper (same keyword rules as before) ────────────────────────────
@@ -500,6 +505,7 @@ async function queryClientShiftPattern(fromDate, toDate) {
 module.exports = {
   pool,
   query,
+  testConnection,
   queryDashboard,
   queryOpportunity,
   queryDailyTrend,

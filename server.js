@@ -56,10 +56,16 @@ const isoToVB = (iso) => {
 const ok = (d) => ({
   content: [{ type: "text", text: JSON.stringify(d, null, 2) }],
 });
-const err = (e) => ({
-  content: [{ type: "text", text: `Error: ${e.message || e}` }],
-  isError: true,
-});
+const err = (e) => {
+  let msg = e.message || String(e);
+  if (e.errors && Array.isArray(e.errors)) {
+    msg += " | " + e.errors.map((x) => x.message || String(x)).join("; ");
+  }
+  return {
+    content: [{ type: "text", text: `Error: ${msg}` }],
+    isError: true,
+  };
+};
 
 // ── Dashboard HTML formatter — Chart.js powered ──────────────────────────────
 function buildDashboardText(data, opp) {
@@ -979,12 +985,34 @@ app.post("/messages", async (req, res) => {
   }
 });
 
+app.get("/health", async (req, res) => {
+  try {
+    await db.testConnection();
+    res.json({ status: "ok", db: "connected", ts: new Date().toISOString() });
+  } catch (e) {
+    let msg = e.message || String(e);
+    if (e.errors && Array.isArray(e.errors))
+      msg += " | " + e.errors.map((x) => x.message || String(x)).join("; ");
+    res.status(500).json({ status: "error", db: "disconnected", error: msg });
+  }
+});
+
 app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
   console.log(`\n✨ LOVELY PETS INTELLIGENCE MCP ONLINE ✨`);
   console.log(`🚀 Server running on: http://localhost:${PORT}`);
-  console.log(`🔗 MCP URL for Claude: http://localhost:${PORT}/mcp\n`);
+  console.log(`🔗 MCP URL for Claude: http://localhost:${PORT}/mcp`);
+  console.log(`\n📋 Config: DB_HOST=${process.env.DB_HOST} | DB_NAME=${process.env.DB_NAME} | DB_USER=${process.env.DB_USER} | DB_PASS=${process.env.DB_PASS ? "SET" : "MISSING ⚠️"}`);
+  try {
+    await db.testConnection();
+    console.log("✅ DB connection verified\n");
+  } catch (e) {
+    let msg = e.message || String(e);
+    if (e.errors && Array.isArray(e.errors))
+      msg += " | " + e.errors.map((x) => x.message || String(x)).join("; ");
+    console.error("❌ DB connection FAILED:", msg, "\n");
+  }
 });
