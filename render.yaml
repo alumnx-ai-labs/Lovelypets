@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: lovely-pets-intelligence-mcp
+    env: node
+    buildCommand: npm install
+    startCommand: npm run mcp
+    envVars:
+      - key: DB_HOST
+        value: database-2-cohort-sandbox-db.cdokim6aw6op.ap-south-1.rds.amazonaws.com
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_USER
+        value: cohort_student
+      - key: DB_PASS
+        sync: false # Set in Render dashboard securely
+      - key: DB_NAME
+        value: cohort_main
+      - key: VETBUDDY_APP_URL
+        value: https://allvet.thevetbuddy.com/vetbuddy
+      - key: VETBUDDY_UID
+        value: apiallvet
+      - key: VETBUDDY_PASSWD
+        sync: false # Set in Render dashboard securely
+      - key: VETBUDDY_PUSH_URL
+        value: http://allvet.thevetbuddy.com
+      - key: VETBUDDY_INSTANCE
+        sync: false # Set in Render dashboard securely
+      - key: VETBUDDY_PUSH_KEY
+        sync: false # Set in Render dashboard securely
+      - key: SCALING_FACTOR
+        value: "10"
+      - key: FETCH_DAYS
+        value: "90"
+      - key: PORT
+        value: "10000"
+      - key: NODE_ENV
+        value: production
