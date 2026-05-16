@@ -67,6 +67,22 @@ const err = (e) => {
   };
 };
 
+// Retry wrapper — retries once after 2s on transient DB errors
+async function withRetry(fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    const transient = ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "PROTOCOL_CONNECTION_LOST", "ER_LOCK_DEADLOCK"];
+    const isTransient = transient.some((c) => (e.code || e.message || "").includes(c)) || e instanceof AggregateError;
+    if (isTransient) {
+      console.warn("[retry] Transient DB error, retrying in 2s:", e.message);
+      await new Promise((r) => setTimeout(r, 2000));
+      return await fn();
+    }
+    throw e;
+  }
+}
+
 // ── Dashboard HTML formatter — Chart.js powered ──────────────────────────────
 function buildDashboardText(data, opp) {
   const {
@@ -593,19 +609,18 @@ TABLES: lovely_invoices, lovely_invoice_items, lovely_payments, lovely_stock, lo
         if (!upper.startsWith("SELECT") && !upper.startsWith("SHOW") && !upper.startsWith("DESCRIBE") && !upper.startsWith("EXPLAIN")) {
           throw new Error("Read-only guard: Only SELECT, SHOW, DESCRIBE, and EXPLAIN operations are permitted.");
         }
-        
-        const startTime = Date.now();
-        const rows = await db.query(sql_query);
-        const elapsedMs = Date.now() - startTime;
-
-        return ok({
-          metadata: {
-            total_rows_found: rows.length,
-            execution_time_ms: elapsedMs,
-            note: "Aggressive Token Shield enabled: Output strictly capped at 60 rows to prevent account quota exhaustion. Shift details to SQL aggregation."
-          },
-          // Aggressive 60-row slice to perfectly protect Free Tier token budgets!
-          rows: rows.slice(0, 60),
+        return await withRetry(async () => {
+          const startTime = Date.now();
+          const rows = await db.query(sql_query);
+          const elapsedMs = Date.now() - startTime;
+          return ok({
+            metadata: {
+              total_rows_found: rows.length,
+              execution_time_ms: elapsedMs,
+              note: "Aggressive Token Shield enabled: Output strictly capped at 60 rows to prevent account quota exhaustion. Shift details to SQL aggregation."
+            },
+            rows: rows.slice(0, 60),
+          });
         });
       } catch (e) {
         return err(e);
@@ -761,19 +776,21 @@ TABLES: lovely_invoices, lovely_invoice_items, lovely_payments, lovely_stock, lo
     },
     async ({ from_date, to_date }) => {
       try {
-        const html = await getDashboard(from_date, to_date);
-        return {
-          content: [
-            {
-              type: "resource",
-              resource: {
-                uri: `urn:lovelypets:dashboard:${Date.now()}`,
-                mimeType: "text/html",
-                text: html,
+        return await withRetry(async () => {
+          const html = await getDashboard(from_date, to_date);
+          return {
+            content: [
+              {
+                type: "resource",
+                resource: {
+                  uri: `urn:lovelypets:dashboard:${Date.now()}`,
+                  mimeType: "text/html",
+                  text: html,
+                },
               },
-            },
-          ],
-        };
+            ],
+          };
+        });
       } catch (e) {
         return err(e);
       }
@@ -789,26 +806,25 @@ TABLES: lovely_invoices, lovely_invoice_items, lovely_payments, lovely_stock, lo
     },
     async ({ query }) => {
       try {
-        const match = `%${query}%`;
-        
-        const clients = await db.query(
-          `SELECT client_id, first_name, last_name, clinic_name, email, mobile_phone, status 
-           FROM lovely_clients 
-           WHERE first_name LIKE ? OR last_name LIKE ? OR mobile_phone LIKE ? OR email LIKE ? LIMIT 20`,
-          [match, match, match, match]
-        );
-
-        const patients = await db.query(
-          `SELECT patient_id, patient_name, client_id, species, breed, gender, status 
-           FROM lovely_patients 
-           WHERE patient_name LIKE ? OR breed LIKE ? LIMIT 20`,
-          [match, match]
-        );
-
-        return ok({
-          matched_clients: clients,
-          matched_patients: patients,
-          summary: `Query retrieved ${clients.length} matching clients and ${patients.length} matching patients from RDS.`
+        return await withRetry(async () => {
+          const match = `%${query}%`;
+          const clients = await db.query(
+            `SELECT client_id, first_name, last_name, clinic_name, email, mobile_phone, status
+             FROM lovely_clients
+             WHERE first_name LIKE ? OR last_name LIKE ? OR mobile_phone LIKE ? OR email LIKE ? LIMIT 20`,
+            [match, match, match, match]
+          );
+          const patients = await db.query(
+            `SELECT patient_id, patient_name, client_id, species, breed, gender, status
+             FROM lovely_patients
+             WHERE patient_name LIKE ? OR breed LIKE ? LIMIT 20`,
+            [match, match]
+          );
+          return ok({
+            matched_clients: clients,
+            matched_patients: patients,
+            summary: `Query retrieved ${clients.length} matching clients and ${patients.length} matching patients from RDS.`
+          });
         });
       } catch (e) {
         return err(e);
@@ -825,32 +841,20 @@ TABLES: lovely_invoices, lovely_invoice_items, lovely_payments, lovely_stock, lo
     },
     async ({ patient_id }) => {
       try {
-        // 1. Pull foundational demographic facts
-        const core = await db.query(`SELECT * FROM lovely_patients WHERE patient_id = ?`, [patient_id]);
-        if (!core.length) return err(`Could not find patient with ID ${patient_id} in the scaled RDS.`);
-
-        // 2. Fetch past visit history
-        const visits = await db.query(
-          `SELECT appointment_start_time as visit_date, appointment_status as status, appointment_type_name as type, reason_for_visit 
-           FROM lovely_appointments 
-           WHERE patient_id = ? 
-           ORDER BY appointment_start_time DESC LIMIT 8`,
-          [patient_id]
-        );
-
-        // 3. Retrieve lab & clinical reports
-        const labs = await db.query(
-          `SELECT report_date, plan_item_name as medical_service, plan_category_name as category, provider_name, status 
-           FROM lovely_patient_diagnosis 
-           WHERE patient_id = ? 
-           ORDER BY report_date DESC LIMIT 8`,
-          [patient_id]
-        );
-
-        return ok({
-          patient_demographics: core[0],
-          historical_visits: visits,
-          clinical_diagnostics: labs
+        return await withRetry(async () => {
+          const core = await db.query(`SELECT * FROM lovely_patients WHERE patient_id = ?`, [patient_id]);
+          if (!core.length) return err(`Could not find patient with ID ${patient_id} in the scaled RDS.`);
+          const visits = await db.query(
+            `SELECT appointment_start_time as visit_date, appointment_status as status, appointment_type_name as type, reason_for_visit
+             FROM lovely_appointments WHERE patient_id = ? ORDER BY appointment_start_time DESC LIMIT 8`,
+            [patient_id]
+          );
+          const labs = await db.query(
+            `SELECT report_date, plan_item_name as medical_service, plan_category_name as category, provider_name, status
+             FROM lovely_patient_diagnosis WHERE patient_id = ? ORDER BY report_date DESC LIMIT 8`,
+            [patient_id]
+          );
+          return ok({ patient_demographics: core[0], historical_visits: visits, clinical_diagnostics: labs });
         });
       } catch (e) {
         return err(e);
@@ -865,31 +869,23 @@ TABLES: lovely_invoices, lovely_invoice_items, lovely_payments, lovely_stock, lo
     {},
     async () => {
       try {
-        // Aggregation of inventory valuations grouped by health
-        const aggregates = await db.query(`
-          SELECT 
-            stock_status,
-            COUNT(*) as sku_count,
-            ROUND(SUM(onhand_qty), 0) as total_physical_units,
-            ROUND(SUM(onhand_qty * purchase_cost), 2) as total_capital_value_inr
-          FROM lovely_stock
-          GROUP BY stock_status
-          ORDER BY total_capital_value_inr DESC
-        `);
-
-        // Sift out top critical alerts
-        const alerts = await db.query(`
-          SELECT stock_name, clinic_name, onhand_qty, threshold_qty, purchase_cost, stock_status 
-          FROM lovely_stock 
-          WHERE stock_status IN ('negative', 'out', 'low')
-          ORDER BY stock_status ASC, (purchase_cost * onhand_qty) DESC
-          LIMIT 35
-        `);
-
-        return ok({
-          capital_valuation_by_status: aggregates,
-          critical_stock_alerts: alerts,
-          action_advice: "Inspect critical stock alerts immediately to release negative holdings and purchase deficit units."
+        return await withRetry(async () => {
+          const aggregates = await db.query(`
+            SELECT stock_status, COUNT(*) as sku_count,
+              ROUND(SUM(onhand_qty), 0) as total_physical_units,
+              ROUND(SUM(onhand_qty * purchase_cost), 2) as total_capital_value_inr
+            FROM lovely_stock GROUP BY stock_status ORDER BY total_capital_value_inr DESC
+          `);
+          const alerts = await db.query(`
+            SELECT stock_name, clinic_name, onhand_qty, threshold_qty, purchase_cost, stock_status
+            FROM lovely_stock WHERE stock_status IN ('negative', 'out', 'low')
+            ORDER BY stock_status ASC, (purchase_cost * onhand_qty) DESC LIMIT 35
+          `);
+          return ok({
+            capital_valuation_by_status: aggregates,
+            critical_stock_alerts: alerts,
+            action_advice: "Inspect critical stock alerts immediately to release negative holdings and purchase deficit units."
+          });
         });
       } catch (e) {
         return err(e);
@@ -907,44 +903,36 @@ TABLES: lovely_invoices, lovely_invoice_items, lovely_payments, lovely_stock, lo
     },
     async ({ from_date, to_date }) => {
       try {
-        // Combined operational aggregation
-        const rev = await db.query(`
-          SELECT 
-            COUNT(invoice_id) as count_invoices,
-            COALESCE(SUM(CASE WHEN is_new_client=1 THEN 1 ELSE 0 END), 0) as count_new_clients,
-            ROUND(COALESCE(SUM(invoice_amount), 0), 2) as gross_revenue_inr,
-            ROUND(COALESCE(AVG(invoice_amount), 0), 2) as average_invoice_basket_inr
-          FROM lovely_invoices 
-          WHERE cancelled = 0 AND DATE(invoice_date) BETWEEN ? AND ?`,
-          [from_date, to_date]
-        );
-
-        const pmts = await db.query(`
-          SELECT ROUND(COALESCE(SUM(payment_amount), 0), 2) as total_collected_cash_inr
-          FROM lovely_payments 
-          WHERE returned = 0 AND DATE(payment_date) BETWEEN ? AND ?`,
-          [from_date, to_date]
-        );
-
-        const conversion = await db.query(`
-          SELECT appointment_status, COUNT(*) as totals 
-          FROM lovely_appointments
-          WHERE DATE(appointment_start_time) BETWEEN ? AND ?
-          GROUP BY appointment_status`,
-          [from_date, to_date]
-        );
-
-        return ok({
-          finance_overview: {
-            invoiced_revenue: rev[0].gross_revenue_inr,
-            collected_cash: pmts[0].total_collected_cash_inr,
-            invoice_volume: rev[0].count_invoices,
-            average_basket_aov: rev[0].average_invoice_basket_inr
-          },
-          acquisitions: {
-            new_clients_joined: rev[0].count_new_clients
-          },
-          appointments_funnel: conversion
+        return await withRetry(async () => {
+          const rev = await db.query(`
+            SELECT COUNT(invoice_id) as count_invoices,
+              COALESCE(SUM(CASE WHEN is_new_client=1 THEN 1 ELSE 0 END), 0) as count_new_clients,
+              ROUND(COALESCE(SUM(invoice_amount), 0), 2) as gross_revenue_inr,
+              ROUND(COALESCE(AVG(invoice_amount), 0), 2) as average_invoice_basket_inr
+            FROM lovely_invoices WHERE cancelled = 0 AND DATE(invoice_date) BETWEEN ? AND ?`,
+            [from_date, to_date]
+          );
+          const pmts = await db.query(`
+            SELECT ROUND(COALESCE(SUM(payment_amount), 0), 2) as total_collected_cash_inr
+            FROM lovely_payments WHERE returned = 0 AND DATE(payment_date) BETWEEN ? AND ?`,
+            [from_date, to_date]
+          );
+          const conversion = await db.query(`
+            SELECT appointment_status, COUNT(*) as totals
+            FROM lovely_appointments WHERE DATE(appointment_start_time) BETWEEN ? AND ?
+            GROUP BY appointment_status`,
+            [from_date, to_date]
+          );
+          return ok({
+            finance_overview: {
+              invoiced_revenue: rev[0].gross_revenue_inr,
+              collected_cash: pmts[0].total_collected_cash_inr,
+              invoice_volume: rev[0].count_invoices,
+              average_basket_aov: rev[0].average_invoice_basket_inr
+            },
+            acquisitions: { new_clients_joined: rev[0].count_new_clients },
+            appointments_funnel: conversion
+          });
         });
       } catch (e) {
         return err(e);

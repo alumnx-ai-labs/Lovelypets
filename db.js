@@ -5,7 +5,7 @@
 
 const mysql = require("mysql2/promise");
 
-const pool = mysql.createPool({
+const POOL_CONFIG = {
   host: process.env.DB_HOST,
   port: parseInt(process.env.DB_PORT || "3306"),
   user: process.env.DB_USER,
@@ -17,7 +17,29 @@ const pool = mysql.createPool({
   queueLimit: 0,
   timezone: "+00:00",
   connectTimeout: 20000,
+  enableKeepAlive: true,
+  keepAliveInitialDelay: 10000,
+};
+
+let pool = mysql.createPool(POOL_CONFIG);
+
+// Recreate pool on fatal errors so next request gets a fresh connection
+pool.on("error", (err) => {
+  console.error("[DB] Pool error:", err.message);
+  if (err.fatal) {
+    console.warn("[DB] Fatal error — recreating pool...");
+    pool = mysql.createPool(POOL_CONFIG);
+  }
 });
+
+// Keep-alive ping every 4 minutes to prevent MySQL idle timeout drops
+setInterval(async () => {
+  try {
+    await pool.query("SELECT 1");
+  } catch (e) {
+    console.warn("[DB] Keep-alive ping failed:", e.message);
+  }
+}, 4 * 60 * 1000);
 
 async function query(sql, params = []) {
   const [rows] = await pool.execute(sql, params);
